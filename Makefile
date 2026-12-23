@@ -6,7 +6,8 @@ OPT ?= s
 LTO ?= full
 OUT := out
 DATA := src/pokedex.blood
-ASSETS := assets/pokemon.json $(shell find assets/colorscripts -type f)
+# The directories are listed too: their times change when a sprite is added or removed.
+ASSETS := assets/pokemon.json $(shell find assets/colorscripts ! -name .DS_Store)
 SOURCES := package.blood $(filter-out $(DATA),$(wildcard src/*.blood))
 
 all: $(OUT)/blooddex

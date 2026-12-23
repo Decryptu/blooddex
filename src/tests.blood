@@ -16,6 +16,11 @@ test "CLI parsing" {
     assert !is_name("-s")
     assert !is_name("random")
     assert !is_name("--hide-name")
+    assert !a.unknown
+    assert is_unknown("--shinny")
+    assert !is_name("--shinny")
+    assert !is_unknown("--shiny")
+    assert !is_unknown("pikachu")
 }
 
 test "Pokemon lookup" {

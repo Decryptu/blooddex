@@ -1,0 +1,39 @@
+name: Test
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: v0.0.19
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            asset: blood-0.0.19-linux-x86_64.tar.gz
+          - runner: ubuntu-24.04-arm
+            asset: blood-0.0.19-linux-arm64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$BLOOD_VERSION" -R anomalyco/blood -p "${{ matrix.asset }}" -O "$RUNNER_TEMP/blood.tar.gz"
+          mkdir "$RUNNER_TEMP/blood" && tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -name blood -type f -perm -111 | head -1)" >> "$GITHUB_PATH"
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Build and test
+        run: make test

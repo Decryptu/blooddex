@@ -32,11 +32,23 @@ pub fn find_pokemon(query: [u8]) -> Option<Pokemon> {
         return .None
     }
     let lower: [u8; 64] = [0u8; 64]
-    for i in 0u64..qlen {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < qlen {
         let b: u8 = query[i]
-        lower[i] = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if b == 0xe2u8 && i + 2u64 < qlen && query[i + 1u64] == 0x80u8 && query[i + 2u64] == 0x99u8 {
+            // The curly apostrophe that phones and word processors type.
+            lower[n] = 39u8
+            i = i + 3u64
+        } else {
+            // After 0xc3, UTF-8 has accented capitals at 0x80 to 0x9e, 0x20 before their lowercase; 0x97 is the times sign.
+            let accented: bool = i > 0u64 && query[i - 1u64] == 0xc3u8 && b >= 0x80u8 && b <= 0x9eu8 && b != 0x97u8
+            lower[n] = if accented || (b >= 65u8 && b <= 90u8) { b + 32u8 } else { b }
+            i = i + 1u64
+        }
+        n = n + 1u64
     }
-    let key: [u8] = lower[0u64..qlen]
+    let key: [u8] = lower[0u64..n]
 
     let lo: u64 = 0u64
     let hi: u64 = KEY_COUNT

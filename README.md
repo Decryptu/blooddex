@@ -76,7 +76,7 @@ This will:
 ## Usage
 
 ```bash
-# Random Pokemon (1/128 chance for shiny)
+# Random Pokemon among the 1025 species, not their alternate forms (1/128 chance for shiny)
 blooddex random
 blooddex --random
 
@@ -102,8 +102,8 @@ blooddex random --hide-name
 Add to your `.zshrc` or `.bashrc`:
 
 ```bash
-# Show random Pokemon on terminal start
-blooddex --random --hide-name
+# Show random Pokemon on terminal start, but not in scripts, scp or sftp
+[[ $- == *i* ]] && blooddex --random --hide-name
 
 # Or with fastfetch
 alias fastfetch='blooddex --random --hide-name | command fastfetch --logo-type file-raw --logo -'
@@ -146,11 +146,11 @@ blooddex/
 
 ### Pokemon Lookup
 
-- Case-insensitive name matching (`pikachu`, `PIKACHU`, `"Charizard (Mega X)"`)
+- Case-insensitive name matching (`pikachu`, `FLABÉBÉ`, `"Charizard (Mega X)"`), with a straight or curly apostrophe (`"Farfetch'd"`)
 - Slug matching (`charizard-mega-x`)
 - Pokedex number (`25`, `150`)
 
-Names and slugs are resolved with a binary search over a table sorted at build time. Unknown names are reported on stderr and make `blooddex` exit with status 1.
+Names and slugs are resolved with a binary search over a table sorted at build time. Unknown names and options are reported on stderr and make `blooddex` exit with status 1.
 
 ### Startup, and what Blood taught us
 

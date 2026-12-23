@@ -28,6 +28,22 @@ pub fn main() -> u8 {
             }
         }
 
+        if !a.help && a.unknown {
+            for i in 0u64..argc {
+                let .Some(arg) = std.sys.Env.arg(i) else { break }
+                if !is_unknown(arg) { continue }
+                let _ = write_fd_all(2i32, b"Unknown option '")
+                let _ = write_fd_all(2i32, arg)
+                let _ = write_fd_all(2i32, b"'. Try 'blooddex --help'.\n")
+                break
+            }
+            return 1u8
+        }
+        if !a.help && a.random && a.name_count > 0u64 {
+            let _ = write_fd_all(2i32, b"'random' can't be combined with a Pokemon name.\n")
+            return 1u8
+        }
+
         if a.help || (!a.random && a.name_count == 0u64) {
             let _ = write_fd_all(1i32, USAGE)
             return 0u8

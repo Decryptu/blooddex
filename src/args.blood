@@ -7,6 +7,15 @@ pub struct Args {
     shiny: bool = false
     hide_name: bool = false
     name_count: u64 = 0u64
+    unknown: bool = false
+}
+
+pub fn is_unknown(arg: str) -> bool {
+    let bytes: [u8] = arg
+    if bytes.len() == 0u64 || bytes[0] != 45u8 { return false }
+    if arg == "-h" || arg == "--help" || arg == "-r" || arg == "--random" { return false }
+    if arg == "-s" || arg == "--shiny" || arg == "--hide-name" { return false }
+    true
 }
 
 pub fn is_name(arg: str) -> bool {
@@ -14,7 +23,7 @@ pub fn is_name(arg: str) -> bool {
     if arg == "-r" || arg == "--random" || arg == "random" { return false }
     if arg == "-s" || arg == "--shiny" { return false }
     if arg == "--hide-name" { return false }
-    true
+    !is_unknown(arg)
 }
 
 pub fn Args.add(mut a: Args, arg: str) {
@@ -26,6 +35,8 @@ pub fn Args.add(mut a: Args, arg: str) {
         a.shiny = true
     } else if arg == "--hide-name" {
         a.hide_name = true
+    } else if is_unknown(arg) {
+        a.unknown = true
     } else {
         a.name_count = a.name_count + 1u64
     }

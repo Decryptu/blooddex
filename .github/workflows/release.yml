@@ -38,7 +38,7 @@ jobs:
             asset: blood-0.0.19-linux-arm64.tar.gz
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Blood
         env:
@@ -62,7 +62,7 @@ jobs:
           tar -czf "assets-out/$name.tar.gz" -C out blooddex
           (cd out && zip -q "$GITHUB_WORKSPACE/assets-out/$name.zip" blooddex)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.arch }}-${{ matrix.os }}
           path: assets-out/
@@ -71,9 +71,9 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: assets-out
           merge-multiple: true

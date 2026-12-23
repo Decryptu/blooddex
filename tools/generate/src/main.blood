@@ -486,6 +486,11 @@ fn run(json_path: str, sprites_dir: str, out_path: str) needs { std.sys.Fs, std.
         }
     }
 
+    // Blood wants a literal array size, so src/sprites.blood and src/tests.blood repeat this number.
+    if max_len > 9839u64 {
+        fail GenError.BadSprite { msg: "sprites outgrew the 9839-byte buffers in src/sprites.blood and src/tests.blood" }
+    }
+
     // Build lookup keys: slugs first, then names (earlier wins on collision).
     let keys: Vec<KeyEntry> = Vec.new()
     let seen_keys: Set<str> = Set.new()
