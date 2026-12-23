@@ -1,0 +1,693 @@
+namespace generate
+
+@derive(Copy, Eq)
+struct Rgb {
+    r: u8
+    g: u8
+    b: u8
+}
+
+@derive(Copy)
+struct Cell {
+    has_top: bool
+    top: Rgb
+    has_bottom: bool
+    bottom: Rgb
+}
+
+struct Sprite {
+    width: u64
+    height: u64
+    cells: Vec<Cell>
+}
+
+struct Entry {
+    idx: u16
+    slug: str
+    name: str
+    sprites: Span
+    regular_len: u32
+    shiny_len: u32
+}
+
+struct KeyEntry {
+    key: str
+    index: u16
+}
+
+@derive(Copy)
+struct Span {
+    start: u32
+    len: u32
+}
+
+enum GenError {
+    BadSprite { msg: str }
+    Io { err: std.sys.IoError }
+    Json { err: std.json.Bad }
+    BadUtf8 { err: std.Malformed }
+}
+
+const CHUNK_LIMIT: u64 = 65536u64
+
+struct Chunks {
+    chunks: Vec<Vec<u8>>
+    total_bytes: u64
+}
+
+fn Chunks.new() -> Chunks {
+    let chunks: Vec<Vec<u8>> = Vec.new()
+    chunks.push(Vec.with_capacity<u8>(CHUNK_LIMIT))
+    Chunks { chunks, total_bytes: 0u64 }
+}
+
+fn Chunks.append(mut c: Chunks, bytes: [u8]) -> Span {
+    let last_idx: u64 = c.chunks.len() - 1u64
+    if c.chunks[last_idx].len() + bytes.len() > CHUNK_LIMIT {
+        c.chunks.push(Vec.with_capacity<u8>(CHUNK_LIMIT))
+        last_idx = c.chunks.len() - 1u64
+    }
+    let off: u32 = c.chunks[last_idx].len().to_u32()
+    for i in 0u64..bytes.len() {
+        c.chunks[last_idx].push(bytes[i])
+    }
+    c.total_bytes = c.total_bytes + bytes.len()
+    let packed_start: u32 = (last_idx.to_u32() << 16u32) | off
+    Span { start: packed_start, len: bytes.len().to_u32() }
+}
+
+fn xterm256(n: u8) -> Rgb {
+    if n < 16u8 {
+        match n {
+            0u8 => Rgb { r: 0u8, g: 0u8, b: 0u8 },
+            1u8 => Rgb { r: 205u8, g: 0u8, b: 0u8 },
+            2u8 => Rgb { r: 0u8, g: 205u8, b: 0u8 },
+            3u8 => Rgb { r: 205u8, g: 205u8, b: 0u8 },
+            4u8 => Rgb { r: 0u8, g: 0u8, b: 238u8 },
+            5u8 => Rgb { r: 205u8, g: 0u8, b: 205u8 },
+            6u8 => Rgb { r: 0u8, g: 205u8, b: 205u8 },
+            7u8 => Rgb { r: 229u8, g: 229u8, b: 229u8 },
+            8u8 => Rgb { r: 127u8, g: 127u8, b: 127u8 },
+            9u8 => Rgb { r: 255u8, g: 0u8, b: 0u8 },
+            10u8 => Rgb { r: 0u8, g: 255u8, b: 0u8 },
+            11u8 => Rgb { r: 255u8, g: 255u8, b: 0u8 },
+            12u8 => Rgb { r: 92u8, g: 92u8, b: 255u8 },
+            13u8 => Rgb { r: 255u8, g: 0u8, b: 255u8 },
+            14u8 => Rgb { r: 0u8, g: 255u8, b: 255u8 },
+            _ => Rgb { r: 255u8, g: 255u8, b: 255u8 },
+        }
+    } else if n < 232u8 {
+        let levels: [u8; 6] = [0u8, 95u8, 135u8, 175u8, 215u8, 255u8]
+        let i: u64 = (n - 16u8).to_u64()
+        Rgb { r: levels[i / 36u64], g: levels[(i / 6u64) % 6u64], b: levels[i % 6u64] }
+    } else {
+        let gray: u8 = 8u8 + 10u8 * (n - 232u8)
+        Rgb { r: gray, g: gray, b: gray }
+    }
+}
+
+fn apply_sgr(params: [u8], mut has_fg: bool, mut fg: Rgb, mut has_bg: bool, mut bg: Rgb) fails { GenError } {
+    let values: [u8; 16] = [0u8; 16]
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    let plen: u64 = params.len()
+    loop {
+        if n >= 16u64 {
+            fail GenError.BadSprite { msg: "too many SGR params" }
+        }
+        let val: u64 = 0u64
+        while i < plen && params[i] != 59u8 {
+            let b: u8 = params[i]
+            if b < 48u8 || b > 57u8 {
+                fail GenError.BadSprite { msg: "bad SGR digit" }
+            }
+            val = val * 10u64 + (b - 48u8).to_u64()
+            if val > 255u64 {
+                fail GenError.BadSprite { msg: "SGR value > 255" }
+            }
+            i = i + 1u64
+        }
+        values[n] = val.to_u8()
+        n = n + 1u64
+        if i >= plen {
+            break
+        }
+        i = i + 1u64
+    }
+
+    let j: u64 = 0u64
+    while j < n {
+        let code: u8 = values[j]
+        if code == 0u8 {
+            has_fg = false
+            has_bg = false
+        } else if code == 39u8 {
+            has_fg = false
+        } else if code == 49u8 {
+            has_bg = false
+        } else if code == 38u8 || code == 48u8 {
+            let color: Rgb = Rgb { r: 0u8, g: 0u8, b: 0u8 }
+            if j + 2u64 < n && values[j + 1u64] == 5u8 {
+                color = xterm256(values[j + 2u64])
+                j = j + 2u64
+            } else if j + 4u64 < n && values[j + 1u64] == 2u8 {
+                color = Rgb { r: values[j + 2u64], g: values[j + 3u64], b: values[j + 4u64] }
+                j = j + 4u64
+            } else {
+                fail GenError.BadSprite { msg: "bad SGR color" }
+            }
+            if code == 38u8 {
+                has_fg = true
+                fg = color
+            } else {
+                has_bg = true
+                bg = color
+            }
+        } else {
+            fail GenError.BadSprite { msg: "unsupported SGR" }
+        }
+        j = j + 1u64
+    }
+}
+
+fn parse_sprite(text: [u8]) -> Sprite fails { GenError } {
+    let cells: Vec<Cell> = Vec.new()
+    let has_width: bool = false
+    let width: u64 = 0u64
+    let row_start: u64 = 0u64
+    let has_fg: bool = false
+    let fg: Rgb = Rgb { r: 0u8, g: 0u8, b: 0u8 }
+    let has_bg: bool = false
+    let bg: Rgb = Rgb { r: 0u8, g: 0u8, b: 0u8 }
+
+    let i: u64 = 0u64
+    let tlen: u64 = text.len()
+    while i < tlen {
+        let b: u8 = text[i]
+        if b == 27u8 && i + 1u64 < tlen && text[i + 1u64] == 91u8 {
+            let end: u64 = i + 2u64
+            while end < tlen && text[end] != 109u8 {
+                end = end + 1u64
+            }
+            if end >= tlen {
+                fail GenError.BadSprite { msg: "unterminated escape" }
+            }
+            apply_sgr(text[i + 2u64..end], mut has_fg, mut fg, mut has_bg, mut bg)?
+            i = end + 1u64
+        } else if b == 10u8 {
+            let row_len: u64 = cells.len() - row_start
+            if row_len != 0u64 {
+                if has_width && width != row_len {
+                    fail GenError.BadSprite { msg: "ragged rows" }
+                }
+                width = row_len
+                has_width = true
+            }
+            row_start = cells.len()
+            i = i + 1u64
+        } else if b == 32u8 {
+            cells.push(Cell { has_top: has_bg, top: bg, has_bottom: has_bg, bottom: bg })
+            i = i + 1u64
+        } else if i + 2u64 < tlen && b == 0xe2u8 && text[i + 1u64] == 0x96u8 && text[i + 2u64] == 0x80u8 {
+            cells.push(Cell { has_top: has_fg, top: fg, has_bottom: has_bg, bottom: bg })
+            i = i + 3u64
+        } else if i + 2u64 < tlen && b == 0xe2u8 && text[i + 1u64] == 0x96u8 && text[i + 2u64] == 0x84u8 {
+            cells.push(Cell { has_top: has_bg, top: bg, has_bottom: has_fg, bottom: fg })
+            i = i + 3u64
+        } else {
+            fail GenError.BadSprite { msg: "unexpected byte in sprite" }
+        }
+    }
+    if cells.len() != row_start || !has_width {
+        fail GenError.BadSprite { msg: "empty or missing final newline" }
+    }
+    let height: u64 = cells.len() / width
+    Sprite { width, height, cells }
+}
+
+fn crop_sprite(s: Sprite) -> Sprite fails { GenError } {
+    let top: u64 = s.height
+    let bottom: u64 = 0u64
+    let left: u64 = s.width
+    let right: u64 = 0u64
+
+    for y in 0u64..s.height {
+        for x in 0u64..s.width {
+            let c: Cell = s.cells[y * s.width + x]
+            if !c.has_top && !c.has_bottom {
+                continue
+            }
+            if y < top { top = y }
+            if y + 1u64 > bottom { bottom = y + 1u64 }
+            if x < left { left = x }
+            if x + 1u64 > right { right = x + 1u64 }
+        }
+    }
+    if top == s.height {
+        fail GenError.BadSprite { msg: "blank sprite" }
+    }
+    let w: u64 = right - left
+    let h: u64 = bottom - top
+    let out: Vec<Cell> = Vec.with_capacity<Cell>(w * h)
+    for y in top..bottom {
+        for x in left..right {
+            out.push(s.cells[y * s.width + x])
+        }
+    }
+    Sprite { width: w, height: h, cells: out }
+}
+
+fn rgb_key(c: Rgb) -> u32 {
+    c.r.to_u32() | (c.g.to_u32() << 8u32) | (c.b.to_u32() << 16u32)
+}
+
+fn encode_sprite(s: Sprite, mut out: Vec<u8>) fails { GenError } {
+    if s.width > 255u64 || s.height > 255u64 {
+        fail GenError.BadSprite { msg: "sprite too large" }
+    }
+    let palette: Vec<Rgb> = Vec.new()
+    let pal_map: Map<u32, u16> = Map.new()
+
+    for i in 0u64..s.cells.len() {
+        let c: Cell = s.cells[i]
+        if c.has_top {
+            let k: u32 = rgb_key(c.top)
+            if !pal_map.contains(k) {
+                let idx: u16 = (palette.len() + 1u64).to_u16()
+                palette.push(c.top)
+                pal_map.insert(k, idx)
+            }
+        }
+        if c.has_bottom {
+            let k: u32 = rgb_key(c.bottom)
+            if !pal_map.contains(k) {
+                let idx: u16 = (palette.len() + 1u64).to_u16()
+                palette.push(c.bottom)
+                pal_map.insert(k, idx)
+            }
+        }
+    }
+
+    let plen: u16 = palette.len().to_u16()
+    out.push(s.width.to_u8())
+    out.push(s.height.to_u8())
+    out.push((plen & 0xffu16).to_u8())
+    out.push((plen >> 8u16).to_u8())
+    for i in 0u64..palette.len() {
+        let c: Rgb = palette[i]
+        out.push(c.r)
+        out.push(c.g)
+        out.push(c.b)
+    }
+
+    let wide: bool = palette.len() > 255u64
+    for i in 0u64..s.cells.len() {
+        let c: Cell = s.cells[i]
+        let t_idx: u16 = if c.has_top { pal_map.lookup(rgb_key(c.top)) ?? 0u16 } else { 0u16 }
+        let b_idx: u16 = if c.has_bottom { pal_map.lookup(rgb_key(c.bottom)) ?? 0u16 } else { 0u16 }
+        if wide {
+            out.push((t_idx & 0xffu16).to_u8())
+            out.push((t_idx >> 8u16).to_u8())
+            out.push((b_idx & 0xffu16).to_u8())
+            out.push((b_idx >> 8u16).to_u8())
+        } else {
+            out.push(t_idx.to_u8())
+            out.push(b_idx.to_u8())
+        }
+    }
+}
+
+fn load_sprite(dir: str, variant: str, slug: str) -> Sprite needs { std.sys.Fs } fails { GenError } {
+    let path: str = "$dir/$variant/$slug"
+    let raw: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        err => fail GenError.Io { err },
+    }
+    let parsed: Sprite = parse_sprite(raw)?
+    crop_sprite(parsed)?
+}
+
+fn form_display_name(base_name: str, form: str) -> str fails { GenError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(base_name)
+    out.push_str(" (")
+    let cap: bool = true
+    let fbytes: [u8] = form
+    for i in 0u64..fbytes.len() {
+        let b: u8 = fbytes[i]
+        if b == 45u8 {
+            out.push_byte(32u8)
+            cap = true
+        } else {
+            if cap && b >= 97u8 && b <= 122u8 {
+                out.push_byte(b - 32u8)
+            } else {
+                out.push_byte(b)
+            }
+            cap = false
+        }
+    }
+    out.push_byte(41u8)
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        err => fail GenError.BadUtf8 { err },
+    }
+}
+
+fn ascii_lower(s: str) -> str fails { GenError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let sb: [u8] = s
+    for i in 0u64..sb.len() {
+        let b: u8 = sb[i]
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try {
+        std.bytes.Bytes.into_str(move out)?
+    } catch {
+        err => fail GenError.BadUtf8 { err },
+    }
+}
+
+fn intern_str(s: str, mut chunks: Chunks, mut seen: Map<str, Span>) -> Span {
+    match seen.lookup(s) {
+        .Some(sp) => sp,
+        .None => {
+            let sp: Span = chunks.append(s)
+            seen.insert(s.clone(), sp)
+            sp
+        },
+    }
+}
+
+fn push_hex_byte(mut out: std.bytes.Bytes, b: u8) {
+    let hex: [u8; 16] = b"0123456789abcdef"
+    out.push_str("\\x")
+    out.push_byte(hex[(b >> 4u8).to_u64()])
+    out.push_byte(hex[(b & 0xfu8).to_u64()])
+}
+
+fn add_entry(
+    sprites_dir: str,
+    idx: u16,
+    slug: str,
+    name: str,
+    mut chunks: Chunks,
+    mut scratch: std.compress.deflate.CompressScratch,
+    mut encoded: Vec<u8>,
+    mut compressed: Vec<u8>,
+    mut max_len: u64,
+) -> Entry needs { std.sys.Fs } fails { GenError } {
+    let reg: Sprite = load_sprite(sprites_dir, "regular", slug)?
+    let has_shiny_path: str = "$sprites_dir/shiny/$slug"
+    let has_shiny: bool = try { std.sys.Fs.exists(has_shiny_path)? } catch { err => fail GenError.Io { err } }
+
+    encoded.clear()
+    encode_sprite(reg, mut encoded)?
+    let regular_len: u64 = encoded.len()
+    if has_shiny {
+        let sh: Sprite = load_sprite(sprites_dir, "shiny", slug)?
+        encode_sprite(sh, mut encoded)?
+    } else {
+        encode_sprite(reg, mut encoded)?
+    }
+    let total: u64 = encoded.len()
+    if total > max_len { max_len = total }
+
+    compressed.clear()
+    let _ = std.compress.deflate.deflate_level_with_scratch_into(encoded, 9u8, mut scratch, mut compressed)
+    let sprites_span: Span = chunks.append(compressed)
+
+    Entry {
+        idx,
+        slug: slug.clone(),
+        name: name.clone(),
+        sprites: sprites_span,
+        regular_len: regular_len.to_u32(),
+        shiny_len: (total - regular_len).to_u32(),
+    }
+}
+
+fn run(json_path: str, sprites_dir: str, out_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { GenError } {
+    let json_bytes: Vec<u8> = try {
+        std.sys.Fs.read(json_path)?
+    } catch {
+        err => fail GenError.Io { err },
+    }
+
+    let entries: Vec<Entry> = Vec.new()
+    let chunks: Chunks = Chunks.new()
+    let max_len: u64 = 0u64
+    let pokemon_count: u64 = 0u64
+    let scratch: std.compress.deflate.CompressScratch = std.compress.deflate.CompressScratch.new()
+    let encoded: Vec<u8> = Vec.with_capacity<u8>(32768u64)
+    let compressed: Vec<u8> = Vec.with_capacity<u8>(16384u64)
+
+    // Pass 1: base species
+    let c1: std.json.Cursor = std.json.Cursor.new(json_bytes)
+    loop {
+        let next_item: Option<std.json.Cursor> = try { c1.next_elem()? } catch { err => fail GenError.Json { err } }
+        let .Some(item) = next_item else { break }
+        let idx: u64 = try { item.field("idx")?.as_u64()? } catch { err => fail GenError.Json { err } }
+        let slug: str = try { item.field("slug")?.as_str()? } catch { err => fail GenError.Json { err } }
+        let name: str = try { item.field("name")?.field("en")?.as_str()? } catch { err => fail GenError.Json { err } }
+        if idx != pokemon_count + 1u64 {
+            fail GenError.BadSprite { msg: "pokedex not contiguous" }
+        }
+        let e: Entry = add_entry(sprites_dir, idx.to_u16(), slug, name, mut chunks, mut scratch, mut encoded, mut compressed, mut max_len)?
+        entries.push(e)
+        pokemon_count = pokemon_count + 1u64
+    }
+
+    // Pass 2: alternate forms
+    let c2: std.json.Cursor = std.json.Cursor.new(json_bytes)
+    loop {
+        let next_item: Option<std.json.Cursor> = try { c2.next_elem()? } catch { err => fail GenError.Json { err } }
+        let .Some(item) = next_item else { break }
+        let forms_opt: Option<std.json.Cursor> = try { item.opt_field("forms")? } catch { err => fail GenError.Json { err } }
+        let .Some(fc) = forms_opt else { continue }
+        let idx: u64 = try { item.field("idx")?.as_u64()? } catch { err => fail GenError.Json { err } }
+        let base_slug: str = try { item.field("slug")?.as_str()? } catch { err => fail GenError.Json { err } }
+        let base_name: str = try { item.field("name")?.field("en")?.as_str()? } catch { err => fail GenError.Json { err } }
+
+        loop {
+            let next_form: Option<std.json.Cursor> = try { fc.next_elem()? } catch { err => fail GenError.Json { err } }
+            let .Some(fcur) = next_form else { break }
+            let form: str = try { fcur.as_str()? } catch { err => fail GenError.Json { err } }
+            let slug: str = "$base_slug-$form"
+            let name: str = form_display_name(base_name, form)?
+            let e: Entry = add_entry(sprites_dir, idx.to_u16(), slug, name, mut chunks, mut scratch, mut encoded, mut compressed, mut max_len)?
+            entries.push(e)
+        }
+    }
+
+    // Build lookup keys: slugs first, then names (earlier wins on collision).
+    let keys: Vec<KeyEntry> = Vec.new()
+    let seen_keys: Set<str> = Set.new()
+    for i in 0u64..entries.len() {
+        let k: str = ascii_lower(entries[i].slug)?
+        if seen_keys.insert(k.clone()) {
+            keys.push(KeyEntry { key: k, index: i.to_u16() })
+        }
+    }
+    for i in 0u64..entries.len() {
+        let k: str = ascii_lower(entries[i].name)?
+        if seen_keys.insert(k.clone()) {
+            keys.push(KeyEntry { key: k, index: i.to_u16() })
+        }
+    }
+    keys.sort_by { (a: KeyEntry, b: KeyEntry) -> std.Ordering => std.bytes.cmp(a.key, b.key) }
+
+    // Intern all strings into chunks and emit src/pokedex.blood
+    let str_seen: Map<str, Span> = Map.new()
+    let name_spans: Vec<Span> = Vec.with_capacity<Span>(entries.len())
+    for i in 0u64..entries.len() {
+        name_spans.push(intern_str(entries[i].name, mut chunks, mut str_seen))
+    }
+    let key_spans: Vec<Span> = Vec.with_capacity<Span>(keys.len())
+    for i in 0u64..keys.len() {
+        key_spans.push(intern_str(keys[i].key, mut chunks, mut str_seen))
+    }
+
+    let src: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunks.total_bytes * 4u64 + 262144u64)
+    src.push_str("// Generated by tools/generate. Do not edit.\n")
+    src.push_str("namespace blooddex\n\n")
+    src.push_str("@derive(Copy)\n")
+    src.push_str("pub struct Pokemon {\n")
+    src.push_str("    name_start: u32\n")
+    src.push_str("    sprites_start: u32\n")
+    src.push_str("    name_len: u16\n")
+    src.push_str("    sprites_len: u16\n")
+    src.push_str("    regular_len: u16\n")
+    src.push_str("    shiny_len: u16\n")
+    src.push_str("}\n\n")
+    src.push_str("@derive(Copy)\n")
+    src.push_str("pub struct Key { key_start: u32, key_len: u16, index: u16 }\n\n")
+    src.push_str("pub const POKEMON_COUNT: u64 = ")
+    src.push_u64(pokemon_count)
+    src.push_str("u64\n")
+    src.push_str("pub const ENTRY_COUNT: u64 = ")
+    src.push_u64(entries.len())
+    src.push_str("u64\n")
+    src.push_str("pub const KEY_COUNT: u64 = ")
+    src.push_u64(keys.len())
+    src.push_str("u64\n")
+    src.push_str("pub const MAX_SPRITES_LEN: u64 = ")
+    src.push_u64(max_len)
+    src.push_str("u64\n")
+    src.push_str("pub const DATA_LEN: u64 = ")
+    src.push_u64(chunks.total_bytes)
+    src.push_str("u64\n\n")
+
+    for ci in 0u64..chunks.chunks.len() {
+        let ch: [u8] = chunks.chunks[ci]
+        src.push_str("const DATA_")
+        src.push_u64(ci)
+        src.push_str(": [u8; ")
+        src.push_u64(ch.len())
+        src.push_str("] = b\"")
+        for i in 0u64..ch.len() {
+            let b: u8 = ch[i]
+            if b >= 32u8 && b <= 126u8 && b != 34u8 && b != 92u8 && b != 36u8 {
+                src.push_byte(b)
+            } else {
+                push_hex_byte(mut src, b)
+            }
+        }
+        src.push_str("\"\n")
+    }
+    src.push_str("\npub fn data_cmp(packed_start: u32, len: u64, other: [u8]) -> std.Ordering {\n")
+    src.push_str("    let ci: u32 = packed_start >> 16u32\n")
+    src.push_str("    let start: u64 = (packed_start & 0xffffu32).to_u64()\n")
+    src.push_str("    let end: u64 = start + len\n")
+    src.push_str("    match ci {\n")
+    for ci in 0u64..chunks.chunks.len() {
+        if ci + 1u64 == chunks.chunks.len() {
+            src.push_str("        _ => std.bytes.cmp(DATA_")
+        } else {
+            src.push_str("        ")
+            src.push_u64(ci)
+            src.push_str("u32 => std.bytes.cmp(DATA_")
+        }
+        src.push_u64(ci)
+        src.push_str("[start..end], other),\n")
+    }
+    src.push_str("    }\n}\n\n")
+
+    src.push_str("pub fn data_write(packed_start: u32, len: u64, mut out: Out) needs { std.os.Libc } {\n")
+    src.push_str("    let ci: u32 = packed_start >> 16u32\n")
+    src.push_str("    let start: u64 = (packed_start & 0xffffu32).to_u64()\n")
+    src.push_str("    let end: u64 = start + len\n")
+    src.push_str("    match ci {\n")
+    for ci in 0u64..chunks.chunks.len() {
+        if ci + 1u64 == chunks.chunks.len() {
+            src.push_str("        _ => out.bytes(DATA_")
+        } else {
+            src.push_str("        ")
+            src.push_u64(ci)
+            src.push_str("u32 => out.bytes(DATA_")
+        }
+        src.push_u64(ci)
+        src.push_str("[start..end]),\n")
+    }
+    src.push_str("    }\n}\n\n")
+
+    src.push_str("pub fn data_inflate(packed_start: u32, len: u64, mut out: [u8]) -> u64 {\n")
+    src.push_str("    let ci: u32 = packed_start >> 16u32\n")
+    src.push_str("    let start: u64 = (packed_start & 0xffffu32).to_u64()\n")
+    src.push_str("    let end: u64 = start + len\n")
+    src.push_str("    match ci {\n")
+    for ci in 0u64..chunks.chunks.len() {
+        if ci + 1u64 == chunks.chunks.len() {
+            src.push_str("        _ => inflate_raw(DATA_")
+        } else {
+            src.push_str("        ")
+            src.push_u64(ci)
+            src.push_str("u32 => inflate_raw(DATA_")
+        }
+        src.push_u64(ci)
+        src.push_str("[start..end], mut out),\n")
+    }
+    src.push_str("    }\n}\n\n")
+
+    src.push_str("pub const POKEMON: [Pokemon; ")
+    src.push_u64(entries.len())
+    src.push_str("] = [\n")
+    for i in 0u64..entries.len() {
+        let e: Entry = entries[i]
+        let nm: Span = name_spans[i]
+        src.push_str("    Pokemon { name_start: ")
+        src.push_u64(nm.start.to_u64())
+        src.push_str("u32, sprites_start: ")
+        src.push_u64(e.sprites.start.to_u64())
+        src.push_str("u32, name_len: ")
+        src.push_u64(nm.len.to_u64())
+        src.push_str("u16, sprites_len: ")
+        src.push_u64(e.sprites.len.to_u64())
+        src.push_str("u16, regular_len: ")
+        src.push_u64(e.regular_len.to_u64())
+        src.push_str("u16, shiny_len: ")
+        src.push_u64(e.shiny_len.to_u64())
+        src.push_str("u16 },\n")
+    }
+    src.push_str("]\n\n")
+
+    src.push_str("pub const KEYS: [Key; ")
+    src.push_u64(keys.len())
+    src.push_str("] = [\n")
+    for i in 0u64..keys.len() {
+        let ks: Span = key_spans[i]
+        src.push_str("    Key { key_start: ")
+        src.push_u64(ks.start.to_u64())
+        src.push_str("u32, key_len: ")
+        src.push_u64(ks.len.to_u64())
+        src.push_str("u16, index: ")
+        src.push_u64(keys[i].index.to_u64())
+        src.push_str("u16 },\n")
+    }
+    src.push_str("]\n")
+
+    let out_vec: Vec<u8> = std.bytes.Bytes.into_vec(move src)
+    try {
+        std.sys.Fs.write(out_path, out_vec)?
+    } catch {
+        err => fail GenError.Io { err },
+    }
+    std.sys.Stdio.eprintln("generated ${entries.len()} entries, ${keys.len()} keys, ${chunks.total_bytes} bytes in ${chunks.chunks.len()} chunks (max sprite ${max_len} bytes)")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        if args.len() != 3u64 {
+            std.sys.Stdio.eprintln("usage: generate <pokemon.json> <colorscripts_dir> <output.blood>")
+            return 1u8
+        }
+        try {
+            run(args[0], args[1], args[2])?
+            0u8
+        } catch {
+            GenError.BadSprite { msg } => {
+                std.sys.Stdio.eprintln("error: $msg")
+                1u8
+            },
+            GenError.Io { .. } => {
+                std.sys.Stdio.eprintln("error: I/O error")
+                1u8
+            },
+            GenError.Json { .. } => {
+                std.sys.Stdio.eprintln("error: JSON error")
+                1u8
+            },
+            GenError.BadUtf8 { .. } => {
+                std.sys.Stdio.eprintln("error: UTF-8 error")
+                1u8
+            },
+        }
+    }
+}

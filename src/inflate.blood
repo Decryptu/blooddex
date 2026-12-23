@@ -1,0 +1,261 @@
+namespace blooddex
+
+const FAST_BITS: u32 = 10u32
+const FAST_LEN: u64 = 1024u64
+const MAX_SYMBOLS: u64 = 320u64
+
+const LEN_BASE: [u16; 29] = [
+    3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 13u16, 15u16, 17u16, 19u16, 23u16,
+    27u16, 31u16, 35u16, 43u16, 51u16, 59u16, 67u16, 83u16, 99u16, 115u16, 131u16, 163u16, 195u16,
+    227u16, 258u16,
+]
+
+const LEN_EXTRA: [u8; 29] = [
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 2u8, 2u8, 3u8, 3u8, 3u8,
+    3u8, 4u8, 4u8, 4u8, 4u8, 5u8, 5u8, 5u8, 5u8, 0u8,
+]
+
+const DIST_BASE: [u16; 30] = [
+    1u16, 2u16, 3u16, 4u16, 5u16, 7u16, 9u16, 13u16, 17u16, 25u16, 33u16, 49u16, 65u16, 97u16,
+    129u16, 193u16, 257u16, 385u16, 513u16, 769u16, 1025u16, 1537u16, 2049u16, 3073u16, 4097u16,
+    6145u16, 8193u16, 12289u16, 16385u16, 24577u16,
+]
+
+const DIST_EXTRA: [u8; 30] = [
+    0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 4u8, 5u8, 5u8, 6u8, 6u8, 7u8, 7u8, 8u8,
+    8u8, 9u8, 9u8, 10u8, 10u8, 11u8, 11u8, 12u8, 12u8, 13u8, 13u8,
+]
+
+const CLEN_ORDER: [u8; 19] = [
+    16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8, 11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8,
+    1u8, 15u8,
+]
+
+struct Huffman {
+    counts: [u16; 16]
+    symbols: [u16; 320]
+    fast: [u16; 1024]
+}
+
+@overflow(wrap)
+fn Huffman.build(mut h: Huffman, lengths: [u8]) {
+    for i in 0u64..16u64 { h.counts[i] = 0u16 }
+    for i in 0u64..FAST_LEN { h.fast[i] = 0u16 }
+
+    for i in 0u64..lengths.len() {
+        let l: u64 = (lengths[i] & 15u8).to_u64()
+        h.counts[l] = h.counts[l] + 1u16
+    }
+    h.counts[0] = 0u16
+
+    let offsets: [u16; 16] = [0u16; 16]
+    let next_code: [u32; 16] = [0u32; 16]
+    let code: u32 = 0u32
+    for len in 1u64..16u64 {
+        offsets[len] = offsets[len - 1u64] + h.counts[len - 1u64]
+        code = (code + h.counts[len - 1u64].to_u32()) << 1u32
+        next_code[len] = code
+    }
+
+    let sym: u64 = 0u64
+    let nlen: u64 = lengths.len()
+    while sym < nlen && sym < MAX_SYMBOLS {
+        let l: u64 = (lengths[sym] & 15u8).to_u64()
+        let cur_sym: u16 = sym.to_u16()
+        sym = sym + 1u64
+        if l == 0u64 { continue }
+        let slot: u64 = offsets[l].to_u64()
+        if slot < MAX_SYMBOLS {
+            h.symbols[slot] = cur_sym
+        }
+        offsets[l] = offsets[l] + 1u16
+        let c: u32 = next_code[l]
+        next_code[l] = c + 1u32
+        if l > FAST_BITS.to_u64() { continue }
+        let rev: u64 = 0u64
+        for i in 0u64..l {
+            let bit: u64 = ((c >> i.to_u32()) & 1u32).to_u64()
+            rev = rev | (bit << (l - 1u64 - i))
+        }
+        let entry: u16 = (l.to_u16() << 9u16) | cur_sym
+        let step: u64 = 1u64 << l
+        let k: u64 = rev
+        while k < FAST_LEN {
+            h.fast[k] = entry
+            k = k + step
+        }
+    }
+}
+
+@derive(Copy)
+struct BitState {
+    pos: u64
+    buf: u64
+    count: u32
+}
+
+@inline
+@overflow(wrap)
+fn refill(src: [u8], mut b: BitState) {
+    let slen: u64 = src.len()
+    while b.count <= 56u32 {
+        if b.pos < slen {
+            b.buf = b.buf | (src[b.pos].to_u64() << b.count.to_u64())
+        }
+        b.pos = b.pos + 1u64
+        b.count = b.count + 8u32
+    }
+}
+
+@inline
+@overflow(wrap)
+fn take_bits(src: [u8], mut b: BitState, n: u32) -> u64 {
+    if b.count < n {
+        refill(src, mut b)
+    }
+    let mask: u64 = (1u64 << n.to_u64()) - 1u64
+    let v: u64 = b.buf & mask
+    b.buf = b.buf >> n.to_u64()
+    b.count = b.count - n
+    v
+}
+
+@inline
+@overflow(wrap)
+fn decode_sym(src: [u8], mut b: BitState, h: Huffman) -> u64 {
+    if b.count < 15u32 {
+        refill(src, mut b)
+    }
+    let e: u16 = h.fast[b.buf & (FAST_LEN - 1u64)]
+    if e != 0u16 {
+        let l: u32 = (e >> 9u16).to_u32()
+        b.buf = b.buf >> l.to_u64()
+        b.count = b.count - l
+        return (e & 511u16).to_u64()
+    }
+    let code: u64 = 0u64
+    let first: u64 = 0u64
+    let index: u64 = 0u64
+    for len in 1u64..16u64 {
+        code = code | ((b.buf >> (len - 1u64)) & 1u64)
+        let count: u64 = h.counts[len].to_u64()
+        if code >= first && code - first < count {
+            b.buf = b.buf >> len
+            b.count = b.count - len.to_u32()
+            let at: u64 = index + code - first
+            return if at < MAX_SYMBOLS { h.symbols[at].to_u64() } else { MAX_SYMBOLS }
+        }
+        index = index + count
+        first = (first + count) << 1u64
+        code = code << 1u64
+    }
+    MAX_SYMBOLS
+}
+
+@inline(never)
+@overflow(wrap)
+pub fn inflate_raw(src: [u8], mut out: [u8]) -> u64 {
+    let limit: u64 = out.len()
+    let len: u64 = 0u64
+    let bits: BitState = BitState { pos: 0u64, buf: 0u64, count: 0u32 }
+    let lit: Huffman = Huffman { counts: [0u16; 16], symbols: [0u16; 320], fast: [0u16; 1024] }
+    let dist: Huffman = Huffman { counts: [0u16; 16], symbols: [0u16; 320], fast: [0u16; 1024] }
+    let lengths: [u8; 320] = [0u8; 320]
+    let fixed_dist: [u8; 30] = [5u8; 30]
+
+    loop {
+        if len >= limit { return len }
+        if bits.pos > src.len() + 8u64 { return 0u64 }
+        let last: bool = take_bits(src, mut bits, 1u32) == 1u64
+        let kind: u64 = take_bits(src, mut bits, 2u32)
+        if kind == 0u64 {
+            let skip: u32 = bits.count % 8u32
+            bits.buf = bits.buf >> skip.to_u64()
+            bits.count = bits.count - skip
+            let n: u64 = take_bits(src, mut bits, 16u32)
+            let nlen: u64 = take_bits(src, mut bits, 16u32)
+            if nlen != (n ^ 0xffffu64) { return 0u64 }
+            for _ in 0u64..n {
+                if len >= limit { return len }
+                out[len] = take_bits(src, mut bits, 8u32).to_u8()
+                len = len + 1u64
+            }
+        } else {
+            if kind == 1u64 {
+                for i in 0u64..288u64 {
+                    lengths[i] = if i < 144u64 { 8u8 } else if i < 256u64 { 9u8 } else if i < 280u64 { 7u8 } else { 8u8 }
+                }
+                lit.build(lengths[0u64..288u64])
+                dist.build(fixed_dist)
+            } else if kind == 2u64 {
+                let hlit: u64 = take_bits(src, mut bits, 5u32) + 257u64
+                let hdist: u64 = take_bits(src, mut bits, 5u32) + 1u64
+                let hclen: u64 = take_bits(src, mut bits, 4u32) + 4u64
+                let clens: [u8; 19] = [0u8; 19]
+                for i in 0u64..hclen {
+                    clens[CLEN_ORDER[i].to_u64()] = take_bits(src, mut bits, 3u32).to_u8()
+                }
+                lit.build(clens)
+                let total: u64 = hlit + hdist
+                let n: u64 = 0u64
+                while n < total {
+                    let sym: u64 = decode_sym(src, mut bits, lit)
+                    if sym < 16u64 {
+                        lengths[n] = sym.to_u8()
+                        n = n + 1u64
+                        continue
+                    }
+                    let fill: u8 = 0u8
+                    let times: u64 = 0u64
+                    if sym == 16u64 {
+                        if n == 0u64 { return 0u64 }
+                        fill = lengths[n - 1u64]
+                        times = 3u64 + take_bits(src, mut bits, 2u32)
+                    } else if sym == 17u64 {
+                        fill = 0u8
+                        times = 3u64 + take_bits(src, mut bits, 3u32)
+                    } else if sym == 18u64 {
+                        fill = 0u8
+                        times = 11u64 + take_bits(src, mut bits, 7u32)
+                    } else {
+                        return 0u64
+                    }
+                    if n + times > total { return 0u64 }
+                    for i in n..(n + times) {
+                        lengths[i] = fill
+                    }
+                    n = n + times
+                }
+                lit.build(lengths[0u64..hlit])
+                dist.build(lengths[hlit..total])
+            } else {
+                return 0u64
+            }
+
+            loop {
+                let sym: u64 = decode_sym(src, mut bits, lit)
+                if sym < 256u64 {
+                    if len >= limit { return len }
+                    out[len] = sym.to_u8()
+                    len = len + 1u64
+                    continue
+                }
+                if sym == 256u64 { break }
+                if sym > 285u64 { return 0u64 }
+                let li: u64 = sym - 257u64
+                let n: u64 = LEN_BASE[li].to_u64() + take_bits(src, mut bits, LEN_EXTRA[li].to_u32())
+                let ds: u64 = decode_sym(src, mut bits, dist)
+                if ds > 29u64 { return 0u64 }
+                let d: u64 = DIST_BASE[ds].to_u64() + take_bits(src, mut bits, DIST_EXTRA[ds].to_u32())
+                if d > len { return 0u64 }
+                let end: u64 = if len + n < limit { len + n } else { limit }
+                while len < end {
+                    out[len] = out[len - d]
+                    len = len + 1u64
+                }
+                if len >= limit { return len }
+            }
+        }
+        if last { return len }
+    }
+}

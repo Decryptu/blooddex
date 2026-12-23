@@ -1,0 +1,66 @@
+namespace blooddex
+
+test "CLI parsing" {
+    let a: Args = Args {}
+    a.add("pikachu")
+    a.add("--shiny")
+    a.add("random")
+    a.add("--hide-name")
+    a.add("25")
+    assert a.name_count == 2u64
+    assert a.shiny
+    assert a.random
+    assert a.hide_name
+    assert !a.help
+    assert is_name("pikachu")
+    assert !is_name("-s")
+    assert !is_name("random")
+    assert !is_name("--hide-name")
+}
+
+test "Pokemon lookup" {
+    let p25: Pokemon = find_pokemon(b"25") ?? POKEMON[0]
+    let ppika: Pokemon = find_pokemon(b"PIKACHU") ?? POKEMON[0]
+    assert p25.sprites_start == ppika.sprites_start
+    assert p25.regular_len == ppika.regular_len
+
+    let pzeros: Pokemon = find_pokemon(b"000025") ?? POKEMON[0]
+    assert p25.sprites_start == pzeros.sprites_start
+
+    let pmx1: Pokemon = find_pokemon(b"charizard-mega-x") ?? POKEMON[0]
+    let pmx2: Pokemon = find_pokemon(b"Charizard (Mega X)") ?? POKEMON[0]
+    assert pmx1.sprites_start == pmx2.sprites_start
+
+    let pmime1: Pokemon = find_pokemon(b"mr-mime") ?? POKEMON[0]
+    let pmime2: Pokemon = find_pokemon(b"Mr. Mime") ?? POKEMON[0]
+    assert pmime1.sprites_start == pmime2.sprites_start
+
+    assert find_pokemon(b"1025").is_some()
+    assert find_pokemon(b"0").is_none()
+    assert find_pokemon(b"1026").is_none()
+    assert find_pokemon(b"2_5").is_none()
+    assert find_pokemon(b"definitely-not-a-pokemon").is_none()
+}
+
+test "random pokemon distribution" {
+    let (_, shiny0) = random_pokemon(0u64)
+    assert shiny0
+    let (_, shiny1) = random_pokemon(1u64)
+    assert !shiny1
+    let (_, shiny128) = random_pokemon(128u64)
+    assert shiny128
+}
+
+test "inflate regular and shiny" {
+    let .Some(pika) = find_pokemon(b"pikachu") else {
+        assert false
+        return
+    }
+    let reg_len: u64 = pika.regular_len.to_u64()
+    let total: u64 = reg_len + pika.shiny_len.to_u64()
+    let buf: [u8; 9839] = [0u8; 9839]
+    let got_reg: u64 = data_inflate(pika.sprites_start, pika.sprites_len.to_u64(), mut buf[0u64..reg_len])
+    assert got_reg == reg_len
+    let got_all: u64 = data_inflate(pika.sprites_start, pika.sprites_len.to_u64(), mut buf[0u64..total])
+    assert got_all == total
+}

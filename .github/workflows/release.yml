@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to create on the selected branch, e.g. v0.1.0
+        required: true
+      notes:
+        description: Release notes (Markdown)
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  BLOOD_VERSION: v0.0.19
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: aarch64
+            os: macos
+            runner: macos-latest
+            asset: blood-0.0.19-macos-arm64.tar.gz
+          - arch: x86_64
+            os: linux
+            runner: ubuntu-24.04
+            asset: blood-0.0.19-linux-x86_64.tar.gz
+          - arch: aarch64
+            os: linux
+            runner: ubuntu-24.04-arm
+            asset: blood-0.0.19-linux-arm64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$BLOOD_VERSION" -R anomalyco/blood -p "${{ matrix.asset }}" -O "$RUNNER_TEMP/blood.tar.gz"
+          mkdir "$RUNNER_TEMP/blood" && tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -name blood -type f -perm -111 | head -1)" >> "$GITHUB_PATH"
+
+      - name: Install Clang (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Build and test
+        run: make test
+
+      - name: Package
+        run: |
+          mkdir -p assets-out
+          name=blooddex-$TAG-${{ matrix.arch }}-${{ matrix.os }}
+          tar -czf "assets-out/$name.tar.gz" -C out blooddex
+          (cd out && zip -q "$GITHUB_WORKSPACE/assets-out/$name.zip" blooddex)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arch }}-${{ matrix.os }}
+          path: assets-out/
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets-out
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          mv assets-out/*.tar.gz assets-out/*.zip .
+          sha256sum *.tar.gz *.zip > checksums.txt
+          md5sum *.tar.gz *.zip > md5sums.txt
+          cat checksums.txt
+          assets=(*.tar.gz *.zip checksums.txt md5sums.txt)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Blooddex $TAG" --notes "$NOTES" "${assets[@]}"
+          else
+            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+            gh release create "$TAG" --title "Blooddex $TAG" --notes-from-tag "${assets[@]}"
+          fi

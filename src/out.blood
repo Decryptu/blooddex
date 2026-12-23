@@ -1,0 +1,57 @@
+namespace blooddex
+
+pub const OUT_CAP: u64 = 8192u64
+
+pub struct Out {
+    fd: i32
+    pos: u64
+    failed: bool
+    buf: [u8; 8192]
+}
+
+pub fn write_fd_all(fd: i32, bytes: [u8]) -> bool needs { std.os.Libc } {
+    try {
+        std.os.write_raw_all(fd, bytes)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+pub fn Out.flush(mut o: Out) needs { std.os.Libc } {
+    if o.pos > 0u64 {
+        if !write_fd_all(o.fd, o.buf[0u64..o.pos]) {
+            o.failed = true
+        }
+        o.pos = 0u64
+    }
+}
+
+@inline
+@overflow(wrap)
+pub fn Out.byte(mut o: Out, b: u8) needs { std.os.Libc } {
+    if o.pos >= OUT_CAP {
+        o.flush()
+    }
+    o.buf[o.pos] = b
+    o.pos = o.pos + 1u64
+}
+
+@overflow(wrap)
+pub fn Out.bytes(mut o: Out, src: [u8]) needs { std.os.Libc } {
+    let slen: u64 = src.len()
+    if slen == 0u64 { return }
+    if o.pos + slen > OUT_CAP {
+        o.flush()
+        if slen >= OUT_CAP {
+            if !write_fd_all(o.fd, src) {
+                o.failed = true
+            }
+            return
+        }
+    }
+    for i in 0u64..slen {
+        o.buf[o.pos + i] = src[i]
+    }
+    o.pos = o.pos + slen
+}

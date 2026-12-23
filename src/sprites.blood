@@ -1,0 +1,180 @@
+namespace blooddex
+
+pub fn find_pokemon(query: [u8]) -> Option<Pokemon> {
+    let qlen: u64 = query.len()
+    if qlen == 0u64 {
+        return .None
+    }
+
+    let all_digits: bool = for i in 0u64..qlen {
+        let b: u8 = query[i]
+        if b < 48u8 || b > 57u8 {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_digits {
+        let n: u64 = 0u64
+        for i in 0u64..qlen {
+            n = n * 10u64 + (query[i] - 48u8).to_u64()
+            if n > POKEMON_COUNT {
+                return .None
+            }
+        }
+        if n == 0u64 {
+            return .None
+        }
+        return .Some(POKEMON[n - 1u64])
+    }
+
+    if qlen > 64u64 {
+        return .None
+    }
+    let lower: [u8; 64] = [0u8; 64]
+    for i in 0u64..qlen {
+        let b: u8 = query[i]
+        lower[i] = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+    }
+    let key: [u8] = lower[0u64..qlen]
+
+    let lo: u64 = 0u64
+    let hi: u64 = KEY_COUNT
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2u64
+        let k: Key = KEYS[mid]
+        if data_cmp(k.key_start, k.key_len.to_u64(), key) is .Less {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if lo == KEY_COUNT {
+        return .None
+    }
+    let hit: Key = KEYS[lo]
+    if !(data_cmp(hit.key_start, hit.key_len.to_u64(), key) is .Equal) {
+        return .None
+    }
+    let idx: u64 = hit.index.to_u64()
+    if idx >= ENTRY_COUNT {
+        return .None
+    }
+    .Some(POKEMON[idx])
+}
+
+pub fn random_pokemon(seed: u64) -> (Pokemon, bool) {
+    let shiny: bool = (seed & 127u64) == 0u64
+    let index: u64 = (seed >> 7u64) % POKEMON_COUNT
+    (POKEMON[index], shiny)
+}
+
+priv fn write_sprite(mut out: Out, p: Pokemon, shiny: bool, hide_name: bool) -> bool needs { std.os.Libc } {
+    if !hide_name {
+        data_write(p.name_start, p.name_len.to_u64(), mut out)
+        out.byte(10u8)
+    }
+
+    let reg_len: u64 = p.regular_len.to_u64()
+    let need_len: u64 = if shiny { reg_len + p.shiny_len.to_u64() } else { reg_len }
+    let buf: [u8; 9839] = [0u8; 9839]
+    let got: u64 = data_inflate(p.sprites_start, p.sprites_len.to_u64(), mut buf[0u64..need_len])
+    if got != need_len {
+        return false
+    }
+    if shiny {
+        render(mut out, buf[reg_len..need_len])
+    } else {
+        render(mut out, buf[0u64..reg_len])
+    }
+    true
+}
+
+@inline
+@overflow(wrap)
+fn get_pixel(cells: [u8], i: u64, wide: bool) -> u64 {
+    if wide {
+        cells[2u64 * i].to_u64() | (cells[2u64 * i + 1u64].to_u64() << 8u64)
+    } else {
+        cells[i].to_u64()
+    }
+}
+
+@inline
+@overflow(wrap)
+fn put_color(mut out: Out, layer: u8, palette: [u8], index: u64) needs { std.os.Libc } {
+    out.byte(layer)
+    out.bytes(b"8;2;")
+    let base: u64 = 3u64 * (index - 1u64)
+    for ch in 0u64..3u64 {
+        if ch > 0u64 {
+            out.byte(59u8)
+        }
+        let c: u8 = palette[base + ch]
+        if c >= 100u8 {
+            out.byte(48u8 + c / 100u8)
+        }
+        if c >= 10u8 {
+            out.byte(48u8 + (c / 10u8) % 10u8)
+        }
+        out.byte(48u8 + c % 10u8)
+    }
+}
+
+@overflow(wrap)
+fn render(mut out: Out, sprite: [u8]) needs { std.os.Libc } {
+    let width: u64 = sprite[0].to_u64()
+    let height: u64 = sprite[1].to_u64()
+    let palette_len: u64 = sprite[2].to_u64() | (sprite[3].to_u64() << 8u64)
+    let pal_end: u64 = 4u64 + 3u64 * palette_len
+    let palette: [u8] = sprite[4u64..pal_end]
+    let cells: [u8] = sprite[pal_end..sprite.len()]
+    let wide: bool = palette_len > 255u64
+
+    let fg: u64 = 0u64
+    let bg: u64 = 0u64
+    let i: u64 = 0u64
+    for _ in 0u64..height {
+        for _ in 0u64..width {
+            let top: u64 = get_pixel(cells, i, wide)
+            let bottom: u64 = get_pixel(cells, i + 1u64, wide)
+            i = i + 2u64
+
+            let want_fg: u64 = if top != 0u64 { top } else if bottom != 0u64 { bottom } else { fg }
+            let want_bg: u64 = if top != 0u64 { bottom } else { 0u64 }
+
+            if want_fg != fg || want_bg != bg {
+                out.bytes(b"\x1b[")
+                if want_fg != fg {
+                    put_color(mut out, 51u8, palette, want_fg)
+                    if want_bg != bg {
+                        out.byte(59u8)
+                    }
+                    fg = want_fg
+                }
+                if want_bg != bg {
+                    if want_bg == 0u64 {
+                        out.bytes(b"49")
+                    } else {
+                        put_color(mut out, 52u8, palette, want_bg)
+                    }
+                    bg = want_bg
+                }
+                out.byte(109u8)
+            }
+            if top != 0u64 {
+                out.bytes(b"\xe2\x96\x80")
+            } else if bottom != 0u64 {
+                out.bytes(b"\xe2\x96\x84")
+            } else {
+                out.byte(32u8)
+            }
+        }
+        if fg != 0u64 || bg != 0u64 {
+            out.bytes(b"\x1b[0m")
+        }
+        fg = 0u64
+        bg = 0u64
+        out.byte(10u8)
+    }
+}

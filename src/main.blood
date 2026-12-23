@@ -1,0 +1,71 @@
+namespace blooddex
+
+extern service Entropy {
+    fn getentropy(mut buf: [u8]) -> i32 = "getentropy"
+}
+
+fn random_seed() -> u64 needs { Entropy } {
+    let raw: [u8; 8] = [0u8; 8]
+    let _ = Entropy.getentropy(mut raw)
+    let s: u64 = 0u64
+    for i in 0u64..8u64 {
+        s = s | (raw[i].to_u64() << (i * 8u64))
+    }
+    s
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, Entropy } {
+        let a: Args = Args {}
+        let argc: u64 = 0u64
+        loop {
+            match std.sys.Env.arg(argc) {
+                .Some(arg) => {
+                    a.add(arg)
+                    argc = argc + 1u64
+                },
+                .None => break,
+            }
+        }
+
+        if a.help || (!a.random && a.name_count == 0u64) {
+            let _ = write_fd_all(1i32, USAGE)
+            return 0u8
+        }
+
+        let out: Out = Out { fd: 1i32, pos: 0u64, failed: false, buf: [0u8; 8192] }
+
+        if a.random {
+            let (p, shiny) = random_pokemon(random_seed())
+            if !write_sprite(mut out, p, shiny || a.shiny, a.hide_name) {
+                let _ = write_fd_all(2i32, b"blooddex: corrupt sprite data\n")
+                return 1u8
+            }
+            out.flush()
+            return if out.failed { 1u8 } else { 0u8 }
+        }
+
+        let status: u8 = 0u8
+        for i in 0u64..argc {
+            let .Some(arg) = std.sys.Env.arg(i) else { break }
+            if !is_name(arg) { continue }
+            match find_pokemon(arg) {
+                .Some(p) => {
+                    if !write_sprite(mut out, p, a.shiny, a.hide_name) {
+                        let _ = write_fd_all(2i32, b"blooddex: corrupt sprite data\n")
+                        status = 1u8
+                    }
+                },
+                .None => {
+                    out.flush()
+                    let _ = write_fd_all(2i32, b"Pokemon '")
+                    let _ = write_fd_all(2i32, arg)
+                    let _ = write_fd_all(2i32, b"' not found.\n")
+                    status = 1u8
+                },
+            }
+        }
+        out.flush()
+        if out.failed { 1u8 } else { status }
+    }
+}

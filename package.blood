@@ -1,0 +1,5 @@
+Package {
+    name: "blooddex"
+    entry: "blooddex.main"
+    ffi: Ffi { symbols: ["getentropy"] }
+}

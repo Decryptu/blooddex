@@ -1,0 +1,5 @@
+out/
+.blood/
+tools/generate/.blood/
+src/pokedex.blood
+.DS_Store
