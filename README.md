@@ -4,6 +4,7 @@
 
 [![Blood](https://img.shields.io/badge/Blood-0.0.19-crimson)](https://github.com/anomalyco/blood)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/decryptu/blooddex.svg)](https://bloodpkg.org/pkg/decryptu/blooddex/)
 
 A fast, lightweight Pokemon sprite viewer for your terminal written in [Blood](https://github.com/anomalyco/blood).
 
